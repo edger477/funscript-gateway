@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -23,6 +21,7 @@ from funscript_gateway.config import save_config
 from funscript_gateway.models import HeartRateInput
 from funscript_gateway.tasks import spawn
 from funscript_gateway.ui.arousal_graph import ArousalGraph
+from funscript_gateway.ui.open_folder import open_folder
 
 logger = logging.getLogger(__name__)
 
@@ -183,9 +182,7 @@ class ArousalTab(QWidget):
     def _on_open_folder(self) -> None:
         from funscript_gateway.arousal.recorder import AROUSAL_LOG_DIR
 
-        AROUSAL_LOG_DIR.mkdir(parents=True, exist_ok=True)
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(AROUSAL_LOG_DIR))):
-            logger.warning("Could not open %s", AROUSAL_LOG_DIR)
+        open_folder(AROUSAL_LOG_DIR)
 
     # -- live values -------------------------------------------------------
 
