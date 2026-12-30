@@ -258,12 +258,23 @@ class DataLoggingConfig:
 
 
 @dataclass
+class ArousalConfig:
+    """Settings of the Arousal tab."""
+    enabled: bool = False
+    ring_url: str = "ws://localhost:12346/sensors/as5311"
+    button_urls: list[str] = field(default_factory=lambda: ["ws://localhost:12346/sensors/button"])
+    heart_rate_address: str = ""
+    heart_rate_label: str = ""   # display only
+
+
+@dataclass
 class GatewayConfig:
     player: PlayerConfig = field(default_factory=PlayerConfig)
     funscript_search_paths: list[str] = field(default_factory=list)
     inputs: list = field(default_factory=list)  # list[AnyInput]
     outputs: list[OutputConfig] = field(default_factory=list)
     data_logging: DataLoggingConfig = field(default_factory=DataLoggingConfig)
+    arousal: ArousalConfig = field(default_factory=ArousalConfig)
 
 
 class OutputInstance:

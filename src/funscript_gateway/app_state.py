@@ -28,6 +28,7 @@ class AppState(QObject):
     player_state_changed = Signal(object)  # carries PlayerState
     inputs_updated = Signal(list)          # carries list[AnyInput]
     outputs_updated = Signal()
+    heart_rate_received = Signal(str, int)  # BLE address, BPM
 
     def __init__(self) -> None:
         super().__init__()

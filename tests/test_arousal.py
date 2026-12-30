@@ -1,0 +1,190 @@
+"""Tests for the arousal monitor, slip detector, recorder and config."""
+
+import asyncio
+import csv
+import json
+
+import pytest
+import websockets
+
+from funscript_gateway import config as config_module
+from funscript_gateway.app_state import AppState
+from funscript_gateway.arousal.monitor import ArousalMonitor
+from funscript_gateway.arousal.recorder import SessionRecorder
+from funscript_gateway.arousal.slips import SlipDetector
+from funscript_gateway.models import GatewayConfig
+from funscript_gateway.ui.arousal_graph import nice_step, reduce_samples
+
+
+def feed(detector, positions, dt=0.01):
+    return [detector.update(i * dt, p) for i, p in enumerate(positions)]
+
+
+class TestSlipDetector:
+    def test_single_step(self):
+        assert feed(SlipDetector(), [5.0, 5.01, 3.02, 3.0, 3.0]) == [0, 0, -2.0, 0, 0]
+
+    def test_two_half_steps_reported_once(self):
+        assert feed(SlipDetector(), [5.0, 5.0, 4.0, 3.0, 3.0, 3.0]) == [0, 0, 0, -2.0, 0, 0]
+
+    def test_two_periods(self):
+        assert feed(SlipDetector(), [0.0, 4.0]) == [0, 4.0]
+
+    def test_clench_is_not_a_slip(self):
+        # 2 mm there and back within a second
+        positions = [2.0 * (1 - abs(i / 50 - 1)) for i in range(101)]
+        assert not any(feed(SlipDetector(), positions))
+
+    def test_jump_after_a_pause_is_not_a_slip(self):
+        assert not any(feed(SlipDetector(), [0.0, 2.0], dt=0.5))
+
+
+@pytest.fixture
+def monitor(tmp_path):
+    app_state = AppState()
+    app_state.config = GatewayConfig()
+    app_state.config.arousal.heart_rate_address = "AA"
+    return ArousalMonitor(app_state, SessionRecorder(tmp_path))
+
+
+def rows(path):
+    with path.open(newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+class TestMonitor:
+    @pytest.mark.parametrize("relaxed,hard", [(1.0, 5.0), (5.0, 1.0)])
+    def test_level_works_in_both_directions(self, monitor, relaxed, hard):
+        for position, which in ((relaxed, "relaxed"), (hard, "hard")):
+            monitor.ring.clear()
+            monitor._slips.reset()  # as if time had passed
+            monitor.add_ring_sample(monitor.now(), position)
+            assert monitor.calibrate(which)
+        monitor.ring.clear()
+        monitor._slips.reset()
+        monitor.add_ring_sample(monitor.now(), relaxed + (hard - relaxed) / 4)
+        assert monitor.level_percent() == pytest.approx(25.0)
+
+    def test_slip_invalidates_calibration(self, monitor):
+        monitor.relaxed_mm, monitor.hard_mm = 1.0, 5.0
+        monitor.add_ring_sample(monitor.now(), 4.0)
+        assert monitor.level_percent() is not None
+        monitor.add_ring_sample(monitor.now(), 2.0)
+        assert monitor.calibration_is_stale and monitor.level_percent() is None
+        monitor.calibrate("relaxed")
+        assert monitor.calibration_is_stale
+        monitor.calibrate("hard")
+        assert not monitor.calibration_is_stale
+
+    @pytest.mark.asyncio
+    async def test_rejected_path_is_not_hammered(self, monitor, monkeypatch):
+        monkeypatch.setattr("funscript_gateway.arousal.monitor._RECONNECT_S", 0.02)
+        attempts = []
+
+        async def reject(ws):
+            attempts.append(1)
+
+        async with websockets.serve(reject, "127.0.0.1", 0) as server:
+            cfg = monitor._app_state.config.arousal
+            cfg.enabled, cfg.ring_url = True, ""
+            cfg.button_urls = [f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/x"]
+            await monitor.start()
+            await asyncio.sleep(0.3)
+            await monitor.stop()
+        assert len(attempts) == 1
+
+    def test_calibrate_without_data(self, monitor):
+        assert not monitor.calibrate("relaxed")
+        assert monitor.level_percent() is None
+
+    def test_recording_contains_raw_values_and_calibration(self, monitor):
+        monitor.add_ring_sample(monitor.now(), 5.0)
+        monitor.calibrate("relaxed")
+        assert monitor.start_recording()
+        monitor.add_ring_sample(monitor.now(), 3.0)
+        monitor.add_mark(monitor.now())
+        monitor.stop_recording()
+        data = [(r["kind"], float(r["value"])) for r in rows(monitor.recorder.path)]
+        assert data == [("relaxed_mm", 5.0), ("ring_mm", 3.0), ("slip_mm", -2.0), ("mark", 1.0)]
+
+    def test_two_recordings_do_not_overwrite(self, monitor):
+        monitor.start_recording()
+        first = monitor.recorder.path
+        monitor.start_recording()
+        assert monitor.recorder.path != first and first.exists()
+        monitor.stop_recording()
+
+    def test_unwritable_folder_is_reported(self, monitor, tmp_path):
+        (tmp_path / "file").write_text("")
+        monitor.recorder = SessionRecorder(tmp_path / "file")
+        assert not monitor.start_recording()
+        assert monitor.recorder.error
+
+    def test_malformed_messages_are_ignored(self, monitor):
+        for data in ({}, {"x": None}, {"x": "a"}, {"x": float("nan")}):
+            monitor._on_ring_message(data)
+        monitor._on_button_message({"pressed": False})
+        assert not monitor.ring and monitor.mark_count == 0
+
+    @pytest.mark.asyncio
+    async def test_live_sources_and_restart(self, monitor):
+        async def serve(ws):
+            message = {"x": 0.004} if "as5311" in ws.request.path else {"pressed": True}
+            await ws.send("not json")
+            await ws.send(json.dumps(message))
+            await ws.wait_closed()
+
+        async with websockets.serve(serve, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            cfg = monitor._app_state.config.arousal
+            cfg.ring_url = f"ws://127.0.0.1:{port}/sensors/as5311"
+            cfg.button_urls = [f"ws://127.0.0.1:{port}/sensors/button"]
+            await monitor.start()
+            assert not monitor.is_running  # disabled by default
+            cfg.enabled = True
+            await monitor.start()
+            await asyncio.sleep(0.3)
+            monitor._app_state.heart_rate_received.emit("AA", 80)
+            monitor._app_state.heart_rate_received.emit("other", 99)
+            assert monitor.ring_position() == pytest.approx(4.0)
+            assert monitor.mark_count == 1
+            assert monitor.current_heart_rate() == 80
+            assert len(monitor.connected_urls) == 2
+            monitor.start_recording()
+            cfg.button_urls = []
+            await monitor.restart()
+            await asyncio.sleep(0.2)
+            assert monitor.connected_urls == {cfg.ring_url}
+            assert monitor.recorder.is_recording  # settings change keeps it going
+            await monitor.shutdown()
+            assert not monitor.recorder.is_recording and not monitor.connected_urls
+
+
+class TestGraphHelpers:
+    def test_spike_survives_reduction(self):
+        samples = [(i / 100, 0.0) for i in range(1000)]
+        samples[503] = (5.03, 9.0)
+        runs = reduce_samples(samples, 0.0, 10.0, 50, 1.0)
+        assert len(runs) == 1 and len(runs[0]) <= 200
+        assert (5.03, 9.0) in runs[0]
+        assert runs[0] == sorted(runs[0])
+
+    def test_gap_splits_the_line(self):
+        assert len(reduce_samples([(0, 1), (0.1, 1), (5, 1)], 0, 10, 100, 1.0)) == 2
+
+    @pytest.mark.parametrize("span,step", [(1.0, 0.5), (20, 5), (0.5, 0.2)])
+    def test_nice_step(self, span, step):
+        assert nice_step(span) == pytest.approx(step)
+
+
+def test_config_round_trip():
+    config = GatewayConfig()
+    config.arousal.enabled = True
+    config.arousal.button_urls = ["ws://a", "ws://b"]
+    config.arousal.heart_rate_address = "AA"
+    loaded = config_module._config_from_dict(config_module._config_to_dict(config))
+    assert loaded.arousal == config.arousal
+
+
+def test_old_config_gets_defaults():
+    assert config_module._config_from_dict({}).arousal == GatewayConfig().arousal

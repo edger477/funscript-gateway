@@ -9,7 +9,7 @@ _UI_REFRESH_INTERVAL_MS = 50  # 20 Hz
 
 
 class MainWindow(QMainWindow):
-    """Main application window with four tabs.
+    """Main application window with five tabs.
 
     Closing the window hides it (minimises to tray) instead of quitting.
 
@@ -17,11 +17,12 @@ class MainWindow(QMainWindow):
     output evaluation loop, so a slow device can never freeze the display.
     """
 
-    def __init__(self, app_state, engine, output_manager, player_manager, data_logger, parent=None) -> None:
+    def __init__(self, app_state, engine, output_manager, player_manager, data_logger, arousal_monitor, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("funscript-gateway")
         self.setMinimumSize(700, 450)
 
+        from funscript_gateway.ui.arousal_tab import ArousalTab
         from funscript_gateway.ui.inputs_tab import InputsTab
         from funscript_gateway.ui.outputs_tab import OutputsTab
         from funscript_gateway.ui.settings_tab import SettingsTab
@@ -33,6 +34,8 @@ class MainWindow(QMainWindow):
         self._tabs.addTab(StatusTab(app_state), "Status")
         self._tabs.addTab(self._inputs_tab, "Inputs")
         self._tabs.addTab(self._outputs_tab, "Outputs")
+        self._arousal_tab = ArousalTab(app_state, arousal_monitor)
+        self._tabs.addTab(self._arousal_tab, "Arousal")
         self._tabs.addTab(SettingsTab(app_state, player_manager, data_logger), "Settings")
         self.setCentralWidget(self._tabs)
 
@@ -50,6 +53,8 @@ class MainWindow(QMainWindow):
             self._inputs_tab.refresh_values()
         elif current is self._outputs_tab:
             self._outputs_tab.refresh_values()
+        elif current is self._arousal_tab:
+            self._arousal_tab.refresh_values()
 
     def closeEvent(self, event: QEvent) -> None:
         """Hide to tray instead of closing."""

@@ -24,6 +24,7 @@ from pathlib import Path
 import tomli_w
 
 from funscript_gateway.models import (
+    ArousalConfig,
     ArithmeticEntry,
     ArithmeticInput,
     As5311Input,
@@ -339,12 +340,22 @@ def _config_from_dict(data: dict) -> GatewayConfig:
         enabled=bool(dl_d.get("enabled", False)),
         interval_s=float(dl_d.get("interval_s", 1.0)),
     )
+    ar_d = data.get("arousal", {})
+    ar_default = ArousalConfig()
+    arousal = ArousalConfig(
+        enabled=bool(ar_d.get("enabled", ar_default.enabled)),
+        ring_url=str(ar_d.get("ring_url", ar_default.ring_url)),
+        button_urls=[str(u) for u in ar_d.get("button_urls", ar_default.button_urls)],
+        heart_rate_address=str(ar_d.get("heart_rate_address", "")),
+        heart_rate_label=str(ar_d.get("heart_rate_label", "")),
+    )
     return GatewayConfig(
         player=player,
         funscript_search_paths=search_paths,
         inputs=inputs,
         outputs=outputs,
         data_logging=data_logging,
+        arousal=arousal,
     )
 
 
@@ -532,6 +543,13 @@ def _config_to_dict(config: GatewayConfig) -> dict:
         "data_logging": {
             "enabled": config.data_logging.enabled,
             "interval_s": config.data_logging.interval_s,
+        },
+        "arousal": {
+            "enabled": config.arousal.enabled,
+            "ring_url": config.arousal.ring_url,
+            "button_urls": list(config.arousal.button_urls),
+            "heart_rate_address": config.arousal.heart_rate_address,
+            "heart_rate_label": config.arousal.heart_rate_label,
         },
     }
 

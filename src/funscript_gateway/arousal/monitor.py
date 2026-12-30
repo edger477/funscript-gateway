@@ -1,0 +1,255 @@
+"""ArousalMonitor: receives the sensor streams, keeps recent history, feeds the recorder."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import statistics
+import time
+from collections import deque
+from typing import Callable
+
+import websockets
+
+from funscript_gateway.arousal.recorder import SessionRecorder
+from funscript_gateway.arousal.slips import SlipDetector
+
+logger = logging.getLogger(__name__)
+
+HISTORY_S = 120.0
+_RECONNECT_S = 2.0
+_REJECTED_RECONNECT_S = 30.0  # restim closes at once on paths it does not know
+_PLAYER_INTERVAL_S = 1.0
+_CALIBRATION_WINDOW_S = 0.5
+_LEVEL_WINDOW_S = 2.0
+_RING_TIMEOUT_S = 1.0
+_HEART_RATE_TIMEOUT_S = 5.0
+
+
+class ArousalMonitor:
+    """Collects raw data only. It never sends anything to restim."""
+
+    def __init__(self, app_state, recorder: SessionRecorder | None = None) -> None:
+        self._app_state = app_state
+        self.recorder = recorder or SessionRecorder()
+        self._slips = SlipDetector()
+        self._tasks: list[asyncio.Task] = []
+        self._running = False
+        # Monotonic clock pinned to wall time once, so system clock corrections
+        # cannot make the timeline jump in the middle of a session.
+        self._clock_offset = time.time() - time.monotonic()
+
+        self.ring: deque[tuple[float, float]] = deque()         # (time, mm)
+        self.heart_rate: deque[tuple[float, int]] = deque()     # (time, bpm)
+        self.marks: deque[float] = deque()
+        self.slips: deque[tuple[float, float]] = deque()        # (time, mm)
+        self.slip_count = 0
+        self.mark_count = 0
+        self.relaxed_mm: float | None = None
+        self.hard_mm: float | None = None
+        self._stale_calibration: set[str] = set()
+        self.connected_urls: set[str] = set()
+        self._last_player_file: str | None = None
+
+        app_state.heart_rate_received.connect(self._on_heart_rate)
+
+    def now(self) -> float:
+        return time.monotonic() + self._clock_offset
+
+    # -- lifecycle ---------------------------------------------------------
+
+    async def start(self) -> None:
+        cfg = self._app_state.config.arousal
+        if not cfg.enabled or self._running:
+            return
+        self._running = True
+        self._slips.reset()
+        if cfg.ring_url:
+            self._tasks.append(asyncio.ensure_future(self._listen(cfg.ring_url, self._on_ring_message)))
+        for url in dict.fromkeys(cfg.button_urls):
+            self._tasks.append(asyncio.ensure_future(self._listen(url, self._on_button_message)))
+        self._tasks.append(asyncio.ensure_future(self._player_loop()))
+
+    async def stop(self) -> None:
+        self._running = False
+        tasks, self._tasks = self._tasks, []
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.connected_urls.clear()
+
+    async def restart(self) -> None:
+        """Apply changed settings. A running recording continues."""
+        await self.stop()
+        await self.start()
+
+    async def shutdown(self) -> None:
+        await self.stop()
+        self.recorder.stop()
+
+    # -- recording ---------------------------------------------------------
+
+    def start_recording(self) -> bool:
+        if not self.recorder.start():
+            return False
+        # Repeat what is already known, so each file can be read on its own.
+        t = self.now()
+        self._last_player_file = None
+        if self.relaxed_mm is not None:
+            self.recorder.write(t, "relaxed_mm", f"{self.relaxed_mm:.4f}")
+        if self.hard_mm is not None:
+            self.recorder.write(t, "hard_mm", f"{self.hard_mm:.4f}")
+        return True
+
+    def stop_recording(self) -> None:
+        self.recorder.stop()
+
+    # -- sources -----------------------------------------------------------
+
+    async def _listen(self, url: str, on_message: Callable[[dict], None]) -> None:
+        while self._running:
+            delay = _RECONNECT_S
+            try:
+                async with websockets.connect(url) as ws:
+                    self.connected_urls.add(url)
+                    connected_at = time.monotonic()
+                    async for message in ws:
+                        try:
+                            data = json.loads(message)
+                        except ValueError:
+                            continue
+                        if isinstance(data, dict):
+                            on_message(data)
+                    if time.monotonic() - connected_at < 1.0:
+                        delay = _REJECTED_RECONNECT_S
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Arousal monitor: %s: %s", url, exc)
+            finally:
+                self.connected_urls.discard(url)
+            await asyncio.sleep(delay)
+
+    def _on_ring_message(self, data: dict) -> None:
+        try:
+            position_mm = float(data["x"]) * 1000.0
+        except (KeyError, TypeError, ValueError):
+            return
+        if math.isfinite(position_mm):
+            self.add_ring_sample(self.now(), position_mm)
+
+    def add_ring_sample(self, t: float, position_mm: float) -> None:
+        slip = self._slips.update(t, position_mm)
+        self.ring.append((t, position_mm))
+        self._trim(self.ring, t)
+        self.recorder.write(t, "ring_mm", f"{position_mm:.4f}")
+        if slip:
+            self.slips.append((t, slip))
+            self._trim(self.slips, t)
+            self.slip_count += 1
+            self._stale_calibration = {"relaxed", "hard"}
+            self.recorder.write(t, "slip_mm", f"{slip:.1f}")
+            logger.info("Ring position jumped by %+.0f mm", slip)
+
+    def _on_button_message(self, data: dict) -> None:
+        if data.get("pressed") is True:
+            self.add_mark(self.now())
+
+    def add_mark(self, t: float) -> None:
+        self.marks.append(t)
+        while self.marks and self.marks[0] < t - HISTORY_S:
+            self.marks.popleft()
+        self.mark_count += 1
+        self.recorder.write(t, "mark", 1)
+
+    def _on_heart_rate(self, address: str, bpm: int) -> None:
+        cfg = self._app_state.config.arousal
+        if not self._running or address != cfg.heart_rate_address:
+            return
+        t = self.now()
+        self.heart_rate.append((t, bpm))
+        self._trim(self.heart_rate, t)
+        self.recorder.write(t, "heart_rate_bpm", bpm)
+
+    async def _player_loop(self) -> None:
+        """Record what is playing, to line recordings up with scripts later."""
+        while self._running:
+            state = self._app_state.player_state
+            t = self.now()
+            if state.file_path != self._last_player_file:
+                self._last_player_file = state.file_path
+                self.recorder.write(t, "player_file", state.file_path)
+            self.recorder.write(t, "player_state", state.connection_state.name)
+            self.recorder.write(t, "player_time_ms", state.current_time_ms)
+            await asyncio.sleep(_PLAYER_INTERVAL_S)
+
+    @staticmethod
+    def _trim(samples: deque, t: float) -> None:
+        while samples and samples[0][0] < t - HISTORY_S:
+            samples.popleft()
+
+    # -- calibration and level ---------------------------------------------
+
+    def _recent_ring(self, window_s: float) -> list[float]:
+        cutoff = self.now() - window_s
+        values = []
+        for t, position in reversed(self.ring):
+            if t < cutoff:
+                break
+            values.append(position)
+        return values
+
+    def calibrate(self, which: str) -> bool:
+        """Store the current position as ``relaxed`` or ``hard``."""
+        values = self._recent_ring(_CALIBRATION_WINDOW_S)
+        if not values:
+            return False
+        position = statistics.median(values)
+        if which == "relaxed":
+            self.relaxed_mm = position
+        else:
+            self.hard_mm = position
+        self._stale_calibration.discard(which)
+        self.recorder.write(self.now(), f"{which}_mm", f"{position:.4f}")
+        return True
+
+    @property
+    def calibration_is_stale(self) -> bool:
+        """True if the position slipped after a calibration point was set."""
+        calibrated = self.relaxed_mm is not None and self.hard_mm is not None
+        return calibrated and bool(self._stale_calibration)
+
+    def level_percent(self) -> float | None:
+        """Erection level between the two calibration points, clenches filtered out.
+
+        Works for either sign, since the direction depends on how the magnet
+        strip is mounted. Can go outside 0-100.
+        """
+        if self.relaxed_mm is None or self.hard_mm is None or self._stale_calibration:
+            return None
+        span = self.hard_mm - self.relaxed_mm
+        values = self._recent_ring(_LEVEL_WINDOW_S)
+        if abs(span) < 0.1 or not values:
+            return None
+        return (statistics.median(values) - self.relaxed_mm) / span * 100.0
+
+    # -- status ------------------------------------------------------------
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    def ring_position(self) -> float | None:
+        if not self.ring or self.ring[-1][0] < self.now() - _RING_TIMEOUT_S:
+            return None
+        return self.ring[-1][1]
+
+    def ring_rate_hz(self) -> float:
+        return float(len(self._recent_ring(1.0)))
+
+    def current_heart_rate(self) -> int | None:
+        if not self.heart_rate or self.heart_rate[-1][0] < self.now() - _HEART_RATE_TIMEOUT_S:
+            return None
+        return self.heart_rate[-1][1]

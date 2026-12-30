@@ -255,6 +255,10 @@ class InputPoller:
             for inp in self._app_state.inputs
             if isinstance(inp, HeartRateInput) and inp.enabled and inp.device_address
         }
+        # The Arousal tab shares these connections: most sensors accept only one.
+        arousal = self._app_state.config.arousal
+        if arousal.enabled and arousal.heart_rate_address:
+            active_addresses.add(arousal.heart_rate_address)
         for addr in active_addresses:
             task = self._ble_tasks.get(addr)
             if task is None or task.done():
@@ -404,6 +408,7 @@ class InputPoller:
                                 )
                             else:
                                 inp.current_value = 0.0
+                        self._app_state.heart_rate_received.emit(address, bpm)
 
                     await client.start_notify(_HR_MEASUREMENT_UUID, _on_hr)
                     while self._running and client.is_connected:

@@ -73,12 +73,15 @@ def _asyncio_exception_handler(loop, context: dict) -> None:
     )
 
 
-async def async_main(app_state, player_manager, engine, output_manager, input_poller, data_logger) -> None:
+async def async_main(
+    app_state, player_manager, engine, output_manager, input_poller, data_logger, arousal_monitor
+) -> None:
     """Start all async components and keep running until cancelled."""
     await player_manager.start()
     await output_manager.start()
     await input_poller.start()
     await data_logger.start()
+    await arousal_monitor.start()
     try:
         # Run until QApplication quits (which cancels the event loop).
         while True:
@@ -87,6 +90,7 @@ async def async_main(app_state, player_manager, engine, output_manager, input_po
         pass
     finally:
         logger.info("Shutting down…")
+        await arousal_monitor.shutdown()
         await data_logger.stop()
         await input_poller.stop()
         await output_manager.stop()
@@ -111,6 +115,7 @@ def main() -> None:
     import qasync
 
     from funscript_gateway.app_state import AppState
+    from funscript_gateway.arousal.monitor import ArousalMonitor
     from funscript_gateway.funscript.engine import FunscriptEngine
     from funscript_gateway.outputs.data_logger import DataLogger
     from funscript_gateway.outputs.input_poller import InputPoller
@@ -138,19 +143,22 @@ def main() -> None:
     output_manager = OutputManager(app_state, engine)
     input_poller = InputPoller(app_state)
     data_logger = DataLogger(app_state)
+    arousal_monitor = ArousalMonitor(app_state)
 
     # Connect player state changes to the funscript engine.
     app_state.player_state_changed.connect(engine.on_player_state_changed)
 
     # Build UI.
-    window = MainWindow(app_state, engine, output_manager, player_manager, data_logger)
+    window = MainWindow(app_state, engine, output_manager, player_manager, data_logger, arousal_monitor)
     tray = SystemTrayIcon(window, app_state)
     tray.show()
     window.show()
 
     with loop:
         main_task = asyncio.ensure_future(
-            async_main(app_state, player_manager, engine, output_manager, input_poller, data_logger)
+            async_main(
+                app_state, player_manager, engine, output_manager, input_poller, data_logger, arousal_monitor
+            )
         )
         tray.quit_requested.connect(main_task.cancel)
         loop.run_until_complete(main_task)
