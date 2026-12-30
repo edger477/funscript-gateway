@@ -398,6 +398,64 @@ max_output = 110000.0
 
 ---
 
+## Arousal tab
+
+Shows and records signals that say something about arousal. **It only listens: it never changes the stimulation.** The recordings are meant for developing an arousal score later.
+
+**You need:**
+
+- A FOC-Stim box with an AS5311 ring sensor
+- Restim v1.67+arousal or newer from [edger477/restim](https://github.com/edger477/restim/releases). Other versions deliver the ring only, not the box button or the stimulation values.
+- Optional: a Bluetooth heart-rate strap
+
+**What it records:** ring position (every sample), heart rate, the values Restim sends to the box (strength, frequencies, pulse settings, position), button marks, the player's position and the name of the media file.
+
+### Recording a session
+
+1. Start Restim, then open the **Arousal** tab and tick **Enabled**. If Restim does not use port 12346, change the addresses under **Sources** and press **Apply**.
+2. For heart rate, press **Scan…**, choose the device, then press **Apply**.
+3. Start a signal in Restim. The ring only sends data while a signal is playing.
+4. Press **Set relaxed** and **Set fully hard** when each applies.
+5. Press **Start recording**.
+6. Use the button on the box to mark what you feel:
+
+   | Press | Meaning |
+   |-------|---------|
+   | Short | I'm close |
+   | Hold 1 second or longer | Orgasm started |
+
+   The mark shows up when you let go, but is dated to when you pressed.
+7. Press **Stop recording**. **Open folder** shows the file.
+
+A line labelled "slip" means that the ring position jumped by 2 mm, a sensor error. Set both calibration points again after one.
+
+### Sharing a recording
+
+Recordings stay on your computer; the gateway does not upload anything. Before you send one to somebody:
+
+- It holds **intimate health data**: heart rate, arousal and orgasm times. Send it privately, not as an attachment to a public issue or forum post.
+- It contains the date and time of the session and the **name of the media file**, but no folder names. The file is plain text: search for `player_file` to change a name.
+
+### File format
+
+`arousal_log/arousal_YYYYMMDD_HHMMSS.csv` in the [config directory](#configuration-file), one row per event: `time_s,kind,value`. `time_s` is a Unix timestamp. Rows can be slightly out of time order.
+
+| Kind | Value |
+|------|-------|
+| `ring_mm` | Ring position in mm, unfiltered |
+| `slip_mm` | Size of a detected position jump |
+| `relaxed_mm`, `hard_mm` | Calibration points |
+| `heart_rate_bpm` | Heart rate |
+| `button` | `1` pressed, `0` released |
+| `mark`, `mark_orgasm` | Short press, long press |
+| `stim_active` | `1` signal running, `0` stopped |
+| `stim_…` | Values sent to the box. Written when they change; each holds until its next row or until `stim_active` is `0` |
+| `player_file`, `player_state`, `player_time_ms` | Media file name, connection state, position |
+
+Strength at the box is `stim_amplitude_amps` × `stim_device_volume`.
+
+---
+
 ## Data logging
 
 funscript-gateway can record all inputs, outputs, and player state to a CSV file for later analysis. Enable it in **Settings → Data Logging**.

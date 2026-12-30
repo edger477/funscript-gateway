@@ -2,6 +2,33 @@
 
 ---
 
+## v0.5.0
+
+### Features
+
+#### Arousal tab
+A new tab that shows and records the AS5311 ring, a Bluetooth heart-rate
+strap, the stimulation and "close" / "orgasm started" marks made with the
+button on the FOC-Stim box. It only listens and never changes the stimulation.
+The recordings are meant for developing an arousal score later.
+
+- Live graphs of ring position, stimulation strength and heart rate.
+- Calibration points for relaxed and fully hard.
+- Every ring sample is recorded, plus the values Restim sends to the box.
+- Sudden 2 mm jumps of the ring sensor are marked.
+- Recordings stay on your computer and contain no folder names. See
+  "Sharing a recording" in the README before you send one to somebody.
+
+The box button and the stimulation values need
+[Restim v1.67+arousal](https://github.com/edger477/restim/releases) or newer.
+
+### Fixes
+
+#### Open log folder did nothing in the Linux AppImage
+The file manager was started with the app's own Qt libraries and crashed.
+
+---
+
 ## v0.4.1
 
 ### Features

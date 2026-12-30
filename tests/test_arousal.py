@@ -9,7 +9,7 @@ import websockets
 
 from funscript_gateway import config as config_module
 from funscript_gateway.app_state import AppState
-from funscript_gateway.arousal.monitor import MARK_CLOSE, MARK_ORGASM, ArousalMonitor
+from funscript_gateway.arousal.monitor import MARK_CLOSE, MARK_ORGASM, ArousalMonitor, media_name
 from funscript_gateway.arousal.recorder import SessionRecorder
 from funscript_gateway.arousal.slips import SlipDetector
 from funscript_gateway.models import GatewayConfig
@@ -230,6 +230,30 @@ class TestMonitor:
             assert monitor.recorder.is_recording  # settings change keeps it going
             await monitor.shutdown()
             assert not monitor.recorder.is_recording and not monitor.connected_urls
+
+
+@pytest.mark.parametrize("path,name", [
+    ("C:\\Users\\Jane Doe\\Videos\\a b.mp4", "a b.mp4"),
+    ("/home/jane/Videos/a.mp4", "a.mp4"),
+    ("http://10.0.0.2:9999/dir/a.mp4?token=secret#x", "a.mp4"),
+    ("", ""),
+    (None, ""),
+])
+def test_recording_never_contains_folders(path, name):
+    assert media_name(path) == name
+
+
+@pytest.mark.asyncio
+async def test_player_file_is_recorded_without_folder(monitor):
+    monitor._app_state.player_state.file_path = "/home/jane/Videos/a.mp4"
+    cfg = monitor._app_state.config.arousal
+    cfg.enabled, cfg.ring_url, cfg.stimulation_url, cfg.button_urls = True, "", "", []
+    monitor.start_recording()
+    await monitor.start()
+    await asyncio.sleep(0.05)
+    await monitor.shutdown()
+    text = monitor.recorder.path.read_text()
+    assert "player_file,a.mp4" in text and "jane" not in text
 
 
 class TestGraphHelpers:

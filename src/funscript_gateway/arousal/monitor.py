@@ -9,6 +9,7 @@ import math
 import statistics
 import time
 from collections import deque
+from pathlib import PureWindowsPath
 from typing import Callable
 
 import websockets
@@ -42,6 +43,14 @@ STIMULATION_FIELDS = (
 )
 
 
+def media_name(path: str | None) -> str:
+    """File name only: folders often contain the user's name, and recordings get shared."""
+    path = path or ""
+    if "://" in path:
+        path = path.split("?", 1)[0].split("#", 1)[0]  # may hold access tokens
+    return PureWindowsPath(path).name  # splits at both / and \\
+
+
 class ArousalMonitor:
     """Collects raw data only. It never sends anything to restim."""
 
@@ -53,7 +62,8 @@ class ArousalMonitor:
         self._running = False
         # Monotonic clock pinned to wall time once, so system clock corrections
         # cannot make the timeline jump in the middle of a session.
-        self._clock_offset = time.time() - time.monotonic()
+        # perf_counter, because monotonic only ticks every ~16 ms on Windows.
+        self._clock_offset = time.time() - time.perf_counter()
 
         self.ring: deque[tuple[float, float]] = deque()         # (time, mm)
         self.heart_rate: deque[tuple[float, int]] = deque()     # (time, bpm)
@@ -75,7 +85,7 @@ class ArousalMonitor:
         app_state.heart_rate_received.connect(self._on_heart_rate)
 
     def now(self) -> float:
-        return time.monotonic() + self._clock_offset
+        return time.perf_counter() + self._clock_offset
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -285,7 +295,7 @@ class ArousalMonitor:
             t = self.now()
             if state.file_path != self._last_player_file:
                 self._last_player_file = state.file_path
-                self.recorder.write(t, "player_file", state.file_path)
+                self.recorder.write(t, "player_file", media_name(state.file_path))
             self.recorder.write(t, "player_state", state.connection_state.name)
             self.recorder.write(t, "player_time_ms", state.current_time_ms)
             await asyncio.sleep(_PLAYER_INTERVAL_S)
