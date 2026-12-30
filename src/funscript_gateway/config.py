@@ -342,9 +342,16 @@ def _config_from_dict(data: dict) -> GatewayConfig:
     )
     ar_d = data.get("arousal", {})
     ar_default = ArousalConfig()
+    ring_url = str(ar_d.get("ring_url", ar_default.ring_url))
+    # Settings saved before this field existed: use the restim the ring is on.
+    stimulation_url = (
+        ring_url.replace("/sensors/as5311", "/sensors/stimulation")
+        if ring_url.endswith("/sensors/as5311") else ar_default.stimulation_url
+    )
     arousal = ArousalConfig(
         enabled=bool(ar_d.get("enabled", ar_default.enabled)),
-        ring_url=str(ar_d.get("ring_url", ar_default.ring_url)),
+        ring_url=ring_url,
+        stimulation_url=str(ar_d.get("stimulation_url", stimulation_url)),
         button_urls=[str(u) for u in ar_d.get("button_urls", ar_default.button_urls)],
         heart_rate_address=str(ar_d.get("heart_rate_address", "")),
         heart_rate_label=str(ar_d.get("heart_rate_label", "")),
@@ -548,6 +555,7 @@ def _config_to_dict(config: GatewayConfig) -> dict:
             "enabled": config.arousal.enabled,
             "ring_url": config.arousal.ring_url,
             "button_urls": list(config.arousal.button_urls),
+            "stimulation_url": config.arousal.stimulation_url,
             "heart_rate_address": config.arousal.heart_rate_address,
             "heart_rate_label": config.arousal.heart_rate_label,
         },

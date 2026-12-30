@@ -263,6 +263,7 @@ class ArousalConfig:
     enabled: bool = False
     ring_url: str = "ws://localhost:12346/sensors/as5311"
     button_urls: list[str] = field(default_factory=lambda: ["ws://localhost:12346/sensors/button"])
+    stimulation_url: str = "ws://localhost:12346/sensors/stimulation"
     heart_rate_address: str = ""
     heart_rate_label: str = ""   # display only
 

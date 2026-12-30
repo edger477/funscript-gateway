@@ -86,7 +86,7 @@ class TestMonitor:
 
         async with websockets.serve(reject, "127.0.0.1", 0) as server:
             cfg = monitor._app_state.config.arousal
-            cfg.enabled, cfg.ring_url = True, ""
+            cfg.enabled, cfg.ring_url, cfg.stimulation_url = True, "", ""
             cfg.button_urls = [f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/x"]
             await monitor.start()
             await asyncio.sleep(0.3)
@@ -105,7 +105,47 @@ class TestMonitor:
         monitor.add_mark(monitor.now())
         monitor.stop_recording()
         data = [(r["kind"], float(r["value"])) for r in rows(monitor.recorder.path)]
-        assert data == [("relaxed_mm", 5.0), ("ring_mm", 3.0), ("slip_mm", -2.0), ("mark", 1.0)]
+        assert data == [("stim_active", 0.0), ("relaxed_mm", 5.0), ("ring_mm", 3.0), ("slip_mm", -2.0), ("mark", 1.0)]
+
+    def test_stimulation_is_recorded_on_change_and_when_it_ends(self, monitor, monkeypatch):
+        clock = [1000.0]
+        monkeypatch.setattr(monitor, "now", lambda: clock[0])
+        monitor.start_recording()
+        sent = {"amplitude_amps": 0.08, "device_volume": None, "pulse_width_cycles": 6}
+        monitor._on_stimulation_message(sent)
+        assert monitor.strength_ma() is None  # box volume not known yet
+        clock[0] += 0.1
+        monitor._on_stimulation_message({**sent, "device_volume": 0.5})
+        assert monitor.strength_ma() == pytest.approx(40.0)
+        monitor._end_stimulation()
+        monitor._end_stimulation()
+        assert not monitor.stimulation_active and monitor.strength_ma() is None
+        monitor._on_stimulation_message(sent)  # same values, but a new signal
+        monitor.stop_recording()
+        data = [(r["time_s"], r["kind"], float(r["value"])) for r in rows(monitor.recorder.path)]
+        assert data == [
+            ("1000.0000", "stim_active", 0),
+            ("1000.0000", "stim_active", 1),
+            ("1000.0000", "stim_amplitude_amps", 0.08),
+            ("1000.0000", "stim_pulse_width_cycles", 6),
+            ("1000.1000", "stim_device_volume", 0.5),
+            ("1000.1000", "stim_active", 0),
+            ("1000.1000", "stim_active", 1),
+            ("1000.1000", "stim_amplitude_amps", 0.08),
+            ("1000.1000", "stim_pulse_width_cycles", 6),
+        ]
+
+    def test_recording_started_during_play_has_current_stimulation(self, monitor):
+        monitor._on_stimulation_message({"amplitude_amps": 0.05, "device_volume": 1.0})
+        monitor.start_recording()
+        monitor.stop_recording()
+        assert [(r["kind"], float(r["value"])) for r in rows(monitor.recorder.path)] == [
+            ("stim_active", 1), ("stim_amplitude_amps", 0.05), ("stim_device_volume", 1.0)]
+
+    def test_malformed_stimulation_is_ignored(self, monitor):
+        for data in ({}, {"amplitude_amps": None}, {"amplitude_amps": "1"}, {"amplitude_amps": float("nan")}):
+            monitor._on_stimulation_message(data)
+        assert not monitor.stimulation_active
 
     def test_two_recordings_do_not_overwrite(self, monitor):
         monitor.start_recording()
@@ -139,6 +179,7 @@ class TestMonitor:
             cfg = monitor._app_state.config.arousal
             cfg.ring_url = f"ws://127.0.0.1:{port}/sensors/as5311"
             cfg.button_urls = [f"ws://127.0.0.1:{port}/sensors/button"]
+            cfg.stimulation_url = ""
             await monitor.start()
             assert not monitor.is_running  # disabled by default
             cfg.enabled = True
@@ -184,6 +225,11 @@ def test_config_round_trip():
     config.arousal.heart_rate_address = "AA"
     loaded = config_module._config_from_dict(config_module._config_to_dict(config))
     assert loaded.arousal == config.arousal
+
+
+def test_stimulation_address_follows_saved_ring_address():
+    loaded = config_module._config_from_dict({"arousal": {"ring_url": "ws://h:5/sensors/as5311"}})
+    assert loaded.arousal.stimulation_url == "ws://h:5/sensors/stimulation"
 
 
 def test_old_config_gets_defaults():

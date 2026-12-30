@@ -1,4 +1,4 @@
-"""Scrolling graph of ring position and heart rate on a shared time axis."""
+"""Scrolling graph of ring position, stimulation strength and heart rate on a shared time axis."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ from PySide6.QtWidgets import QWidget
 
 _LIGHT = {
     "surface": "#ffffff", "text": "#191919", "muted": "#666666", "grid": "#e7e7e7",
-    "ring": "#257de0", "heart": "#f47230", "slip": "#dc3c3d",
+    "ring": "#257de0", "heart": "#f47230", "strength": "#00b894", "slip": "#dc3c3d",
 }
 _DARK = {
     "surface": "#191919", "text": "#efefef", "muted": "#9c9c9c", "grid": "#303030",
-    "ring": "#338ced", "heart": "#e76624", "slip": "#dc3c3d",
+    "ring": "#338ced", "heart": "#e76624", "strength": "#00a888", "slip": "#dc3c3d",
 }
 _LEFT, _RIGHT, _BOTTOM = 52, 12, 22
 _TITLE_H = 20
@@ -70,14 +70,14 @@ def reduce_samples(samples, t0: float, t1: float, columns: int, gap_s: float):
 
 
 class ArousalGraph(QWidget):
-    """Two panels, one measure each, so neither needs a second y axis."""
+    """Three panels, one measure each, so neither needs a second y axis."""
 
     def __init__(self, monitor, parent=None) -> None:
         super().__init__(parent)
         self._monitor = monitor
         self._window_s = 30.0
         self._mouse_x: float | None = None
-        self.setMinimumHeight(180)
+        self.setMinimumHeight(240)
         self.setMouseTracking(True)
 
     def set_window(self, seconds: float) -> None:
@@ -100,19 +100,22 @@ class ArousalGraph(QWidget):
         painter.fillRect(self.rect(), colors["surface"])
 
         width = self.width() - _LEFT - _RIGHT
-        usable = self.height() - _BOTTOM - 2 * _TITLE_H
+        usable = self.height() - _BOTTOM - 3 * _TITLE_H
         if width < 50 or usable < 60:
             return
         t1 = self._monitor.now()
         t0 = t1 - self._window_s
-        ring_h = usable * 0.64
+        ring_h = usable * 0.5
+        small_h = (usable - ring_h) / 2
         ring_rect = QRectF(_LEFT, _TITLE_H, width, ring_h)
-        heart_rect = QRectF(_LEFT, ring_rect.bottom() + _TITLE_H, width, usable - ring_h)
+        strength_rect = QRectF(_LEFT, ring_rect.bottom() + _TITLE_H, width, small_h)
+        heart_rect = QRectF(_LEFT, strength_rect.bottom() + _TITLE_H, width, small_h)
 
         # Each recorded value inside the window, plus the calibration points.
         ring = [s for s in self._monitor.ring if s[0] >= t0]
+        strength = [s for s in self._monitor.strength if s[0] >= t0]
         heart = [s for s in self._monitor.heart_rate if s[0] >= t0]
-        self._draw_time_axis(painter, colors, ring_rect, heart_rect, t0, t1)
+        self._draw_time_axis(painter, colors, (ring_rect, strength_rect, heart_rect), t0, t1)
         self._draw_events(painter, colors, ring_rect, heart_rect, t0, t1)
         self._draw_panel(
             painter, colors, ring_rect, "Ring position (mm)", ring, colors["ring"], t0, t1,
@@ -120,22 +123,27 @@ class ArousalGraph(QWidget):
             references=[("relaxed", self._monitor.relaxed_mm), ("fully hard", self._monitor.hard_mm)],
         )
         self._draw_panel(
+            painter, colors, strength_rect, "Strength (mA)", strength, colors["strength"], t0, t1,
+            min_span=5.0, gap_s=_GAP_S, references=[],
+        )
+        self._draw_panel(
             painter, colors, heart_rect, "Heart rate (bpm)", heart, colors["heart"], t0, t1,
             min_span=20.0, gap_s=_HR_GAP_S, references=[],
         )
-        self._draw_crosshair(painter, colors, ring_rect, heart_rect, ring, heart, t0, t1)
+        self._draw_crosshair(painter, colors, ring_rect, heart_rect, ring, strength, heart, t0, t1)
 
     @staticmethod
     def _x(rect: QRectF, t: float, t0: float, t1: float) -> float:
         return rect.left() + (t - t0) / (t1 - t0) * rect.width()
 
-    def _draw_time_axis(self, painter, colors, top, bottom, t0, t1) -> None:
+    def _draw_time_axis(self, painter, colors, rects, t0, t1) -> None:
+        top, bottom = rects[0], rects[-1]
         step = 5 if self._window_s <= 30 else 20
         for ago in range(0, int(self._window_s) + 1, step):
             x = self._x(top, t1 - ago, t0, t1)
             painter.setPen(QPen(colors["grid"], 1))
-            painter.drawLine(QPointF(x, top.top()), QPointF(x, top.bottom()))
-            painter.drawLine(QPointF(x, bottom.top()), QPointF(x, bottom.bottom()))
+            for rect in rects:
+                painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
             painter.setPen(colors["muted"])
             flag = Qt.AlignmentFlag.AlignRight if ago == 0 else Qt.AlignmentFlag.AlignHCenter
             box = QRectF(x - 60, bottom.bottom() + 3, 60 + _RIGHT, 18) if ago == 0 else QRectF(
@@ -209,12 +217,12 @@ class ArousalGraph(QWidget):
             else:
                 painter.drawPolyline(QPolygonF(points))
 
-    def _draw_crosshair(self, painter, colors, top, bottom, ring, heart, t0, t1) -> None:
+    def _draw_crosshair(self, painter, colors, top, bottom, ring, strength, heart, t0, t1) -> None:
         if self._mouse_x is None or not top.left() <= self._mouse_x <= top.right():
             return
         t = t0 + (self._mouse_x - top.left()) / top.width() * (t1 - t0)
         lines = [f"{t1 - t:.1f} s ago"]
-        for samples, limit, text in ((ring, 0.5, "{:.3f} mm"), (heart, _HR_GAP_S, "{:.0f} bpm")):
+        for samples, limit, text in ((ring, 0.5, "{:.3f} mm"), (strength, 0.5, "{:.1f} mA"), (heart, _HR_GAP_S, "{:.0f} bpm")):
             if samples:
                 nearest = min(samples, key=lambda s: abs(s[0] - t))
                 if abs(nearest[0] - t) <= limit:

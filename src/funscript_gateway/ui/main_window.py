@@ -20,7 +20,7 @@ class MainWindow(QMainWindow):
     def __init__(self, app_state, engine, output_manager, player_manager, data_logger, arousal_monitor, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("funscript-gateway")
-        self.setMinimumSize(700, 450)
+        self.setMinimumSize(700, 560)
 
         from funscript_gateway.ui.arousal_tab import ArousalTab
         from funscript_gateway.ui.inputs_tab import InputsTab

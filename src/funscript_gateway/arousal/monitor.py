@@ -26,6 +26,15 @@ _CALIBRATION_WINDOW_S = 0.5
 _LEVEL_WINDOW_S = 2.0
 _RING_TIMEOUT_S = 1.0
 _HEART_RATE_TIMEOUT_S = 5.0
+_STIMULATION_TIMEOUT_S = 1.0
+_STIMULATION_CHECK_S = 0.25
+
+# Values restim sends to the box, recorded as "stim_<name>".
+STIMULATION_FIELDS = (
+    "amplitude_amps", "device_volume", "carrier_frequency_hz", "pulse_frequency_hz",
+    "pulse_width_cycles", "pulse_rise_time_cycles", "pulse_interval_random",
+    "alpha", "beta", "e1", "e2", "e3", "e4",
+)
 
 
 class ArousalMonitor:
@@ -45,6 +54,10 @@ class ArousalMonitor:
         self.heart_rate: deque[tuple[float, int]] = deque()     # (time, bpm)
         self.marks: deque[float] = deque()
         self.slips: deque[tuple[float, float]] = deque()        # (time, mm)
+        self.strength: deque[tuple[float, float]] = deque()     # (time, mA)
+        self.stimulation: dict[str, float] = {}                 # latest values
+        self._stimulation_t: float | None = None                # None: no signal
+        self._recorded_stimulation: dict[str, str] = {}
         self.slip_count = 0
         self.mark_count = 0
         self.relaxed_mm: float | None = None
@@ -68,6 +81,10 @@ class ArousalMonitor:
         self._slips.reset()
         if cfg.ring_url:
             self._tasks.append(asyncio.ensure_future(self._listen(cfg.ring_url, self._on_ring_message)))
+        if cfg.stimulation_url:
+            self._tasks.append(asyncio.ensure_future(
+                self._listen(cfg.stimulation_url, self._on_stimulation_message)))
+        self._tasks.append(asyncio.ensure_future(self._stimulation_watch()))
         for url in dict.fromkeys(cfg.button_urls):
             self._tasks.append(asyncio.ensure_future(self._listen(url, self._on_button_message)))
         self._tasks.append(asyncio.ensure_future(self._player_loop()))
@@ -79,6 +96,7 @@ class ArousalMonitor:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self.connected_urls.clear()
+        self._end_stimulation()
 
     async def restart(self) -> None:
         """Apply changed settings. A running recording continues."""
@@ -97,6 +115,10 @@ class ArousalMonitor:
         # Repeat what is already known, so each file can be read on its own.
         t = self.now()
         self._last_player_file = None
+        self._recorded_stimulation.clear()
+        self.recorder.write(t, "stim_active", int(self.stimulation_active))
+        if self.stimulation_active:
+            self._record_stimulation(t)
         if self.relaxed_mm is not None:
             self.recorder.write(t, "relaxed_mm", f"{self.relaxed_mm:.4f}")
         if self.hard_mm is not None:
@@ -152,6 +174,61 @@ class ArousalMonitor:
             self._stale_calibration = {"relaxed", "hard"}
             self.recorder.write(t, "slip_mm", f"{slip:.1f}")
             logger.info("Ring position jumped by %+.0f mm", slip)
+
+    def _on_stimulation_message(self, data: dict) -> None:
+        values = {}
+        for name in STIMULATION_FIELDS:
+            value = data.get(name)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                values[name] = float(value)
+        if "amplitude_amps" not in values:
+            return
+        t = self.now()
+        if self._stimulation_t is None:
+            self.recorder.write(t, "stim_active", 1)
+        self._stimulation_t = t
+        self.stimulation = values
+        self._record_stimulation(t)
+        strength = self.strength_ma()
+        if strength is not None:
+            self.strength.append((t, strength))
+            self._trim(self.strength, t)
+
+    def _record_stimulation(self, t: float) -> None:
+        """Write only values that changed; each holds until its next row."""
+        for name, value in self.stimulation.items():
+            text = f"{value:.5g}"
+            if self._recorded_stimulation.get(name) != text:
+                self._recorded_stimulation[name] = text
+                self.recorder.write(t, f"stim_{name}", text)
+
+    async def _stimulation_watch(self) -> None:
+        """Notice that the signal ended: restim then simply stops reporting."""
+        while self._running:
+            if self._stimulation_t is not None and self.now() - self._stimulation_t > _STIMULATION_TIMEOUT_S:
+                self._end_stimulation()
+            await asyncio.sleep(_STIMULATION_CHECK_S)
+
+    def _end_stimulation(self) -> None:
+        if self._stimulation_t is None:
+            return
+        # Dated to the last report, which is when the signal was last known to run.
+        self.recorder.write(self._stimulation_t, "stim_active", 0)
+        self._stimulation_t = None
+        self.stimulation = {}
+        self._recorded_stimulation.clear()
+
+    @property
+    def stimulation_active(self) -> bool:
+        return self._stimulation_t is not None
+
+    def strength_ma(self) -> float | None:
+        """Amplitude after the box's own volume, or None if that is not known yet."""
+        amplitude = self.stimulation.get("amplitude_amps")
+        volume = self.stimulation.get("device_volume")
+        if amplitude is None or volume is None:
+            return None
+        return amplitude * volume * 1000.0
 
     def _on_button_message(self, data: dict) -> None:
         if data.get("pressed") is True:

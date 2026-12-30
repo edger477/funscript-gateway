@@ -1,4 +1,4 @@
-"""Arousal tab — shows and records ring, heart rate and "close" marks."""
+"""Arousal tab — shows and records ring, stimulation, heart rate and "close" marks."""
 
 from __future__ import annotations
 
@@ -57,6 +57,9 @@ class ArousalTab(QWidget):
         )
         layout.addWidget(self._graph, 1)
 
+        self._stimulation_label = QLabel()
+        layout.addWidget(self._stimulation_label)
+
         actions = QHBoxLayout()
         self._relaxed_btn = QPushButton("Set relaxed")
         self._relaxed_btn.setToolTip("Use the current ring position as 0 %")
@@ -87,6 +90,9 @@ class ArousalTab(QWidget):
             "Box button, used to mark \"I'm close\". Separate several addresses with commas."
         )
         form.addRow("Box button:", self._button_edit)
+        self._stimulation_edit = QLineEdit()
+        self._stimulation_edit.setToolTip("Final values restim sends to the box")
+        form.addRow("Stimulation:", self._stimulation_edit)
         self._heart_combo = QComboBox()
         self._scan_btn = QPushButton("Scan…")
         self._scan_btn.clicked.connect(self._on_scan)
@@ -111,6 +117,7 @@ class ArousalTab(QWidget):
         self._enabled_check.blockSignals(False)
         self._ring_edit.setText(cfg.ring_url)
         self._button_edit.setText(", ".join(cfg.button_urls))
+        self._stimulation_edit.setText(cfg.stimulation_url)
         self._fill_heart_combo([])
 
     def _fill_heart_combo(self, scanned: list[tuple[str, str]]) -> None:
@@ -141,6 +148,7 @@ class ArousalTab(QWidget):
         cfg = self._app_state.config.arousal
         cfg.ring_url = self._ring_edit.text().strip()
         cfg.button_urls = [u.strip() for u in self._button_edit.text().split(",") if u.strip()]
+        cfg.stimulation_url = self._stimulation_edit.text().strip()
         cfg.heart_rate_address, cfg.heart_rate_label = self._heart_combo.currentData() or ("", "")
         self._save_and_restart()
 
@@ -184,6 +192,27 @@ class ArousalTab(QWidget):
 
         open_folder(AROUSAL_LOG_DIR)
 
+    def _stimulation_text(self) -> str:
+        monitor = self._monitor
+        url = self._app_state.config.arousal.stimulation_url
+        if not url:
+            return "Stimulation: not set"
+        if not monitor.stimulation_active:
+            return ("Stimulation: no signal" if url in monitor.connected_urls
+                    else "Stimulation: not connected (needs a restim that shares it)")
+        values = monitor.stimulation
+        strength = monitor.strength_ma()
+        parts = ["Strength: " + (f"{strength:.1f} mA" if strength is not None else "box volume unknown")]
+        for name, label, unit in (
+            ("carrier_frequency_hz", "Carrier", "Hz"),
+            ("pulse_frequency_hz", "Pulse", "Hz"),
+            ("pulse_width_cycles", "Width", "cycles"),
+            ("pulse_rise_time_cycles", "Rise", "cycles"),
+        ):
+            if name in values:
+                parts.append(f"{label}: {values[name]:.4g} {unit}")
+        return "   ".join(parts)
+
     # -- live values -------------------------------------------------------
 
     def refresh_values(self) -> None:
@@ -208,6 +237,8 @@ class ArousalTab(QWidget):
             status = (f"Ring: {ring}   Heart: {heart}   Button: {button}   "
                       f"Marks: {monitor.mark_count}   Slips: {monitor.slip_count}")
         self._status_label.setText(status)
+
+        self._stimulation_label.setText(self._stimulation_text() if cfg.enabled else "")
 
         self._relaxed_btn.setEnabled(position is not None)
         self._hard_btn.setEnabled(position is not None)
