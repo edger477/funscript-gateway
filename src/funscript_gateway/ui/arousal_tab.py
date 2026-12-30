@@ -1,4 +1,4 @@
-"""Arousal tab — shows and records ring, stimulation, heart rate and "close" marks."""
+"""Arousal tab — shows and records ring, stimulation, heart rate and button marks."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from funscript_gateway.arousal.monitor import MARK_CLOSE, MARK_ORGASM
 from funscript_gateway.config import save_config
 from funscript_gateway.models import HeartRateInput
 from funscript_gateway.tasks import spawn
@@ -87,7 +88,8 @@ class ArousalTab(QWidget):
         form.addRow("Ring:", self._ring_edit)
         self._button_edit = QLineEdit()
         self._button_edit.setToolTip(
-            "Box button, used to mark \"I'm close\". Separate several addresses with commas."
+            "Box button. Short press: \"close\". Hold for a second or longer: \"orgasm started\".\n"
+            "The mark appears when you let go. Separate several addresses with commas."
         )
         form.addRow("Box button:", self._button_edit)
         self._stimulation_edit = QLineEdit()
@@ -235,7 +237,8 @@ class ArousalTab(QWidget):
             connected = sum(url in monitor.connected_urls for url in cfg.button_urls)
             button = f"{connected}/{len(cfg.button_urls)} connected" if cfg.button_urls else "not set"
             status = (f"Ring: {ring}   Heart: {heart}   Button: {button}   "
-                      f"Marks: {monitor.mark_count}   Slips: {monitor.slip_count}")
+                      f"Close: {monitor.mark_counts[MARK_CLOSE]}   "
+                      f"Orgasm: {monitor.mark_counts[MARK_ORGASM]}   Slips: {monitor.slip_count}")
         self._status_label.setText(status)
 
         self._stimulation_label.setText(self._stimulation_text() if cfg.enabled else "")

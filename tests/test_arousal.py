@@ -9,7 +9,7 @@ import websockets
 
 from funscript_gateway import config as config_module
 from funscript_gateway.app_state import AppState
-from funscript_gateway.arousal.monitor import ArousalMonitor
+from funscript_gateway.arousal.monitor import MARK_CLOSE, MARK_ORGASM, ArousalMonitor
 from funscript_gateway.arousal.recorder import SessionRecorder
 from funscript_gateway.arousal.slips import SlipDetector
 from funscript_gateway.models import GatewayConfig
@@ -160,11 +160,41 @@ class TestMonitor:
         assert not monitor.start_recording()
         assert monitor.recorder.error
 
+    def test_press_length_decides_the_mark(self, monitor, monkeypatch):
+        clock = [1000.0]
+        monkeypatch.setattr(monitor, "now", lambda: clock[0])
+
+        def button(url, pressed, after):
+            clock[0] += after
+            monitor._on_button_message(url, {"pressed": pressed})
+
+        monitor.start_recording()
+        button("a", True, 0)
+        button("a", False, 0.9)
+        button("a", True, 1.1)      # 1002.0
+        button("b", True, 0.5)      # 1002.5: another box
+        button("b", False, 0.2)
+        button("a", False, 0.3)
+        button("a", True, 1)        # 1004.0: release gets lost
+        button("a", True, 5)        # 1009.0: held while the recording stops
+        clock[0] += 3
+        monitor.stop_recording()
+        button("a", False, 1)
+        assert list(monitor.marks) == [
+            (1000.0, MARK_CLOSE), (1002.5, MARK_CLOSE), (1002.0, MARK_ORGASM),
+            (1004.0, MARK_CLOSE), (1009.0, MARK_CLOSE)]
+        data = [(r["time_s"], r["kind"]) for r in rows(monitor.recorder.path)]
+        assert [d for d in data if d[1].startswith("mark")] == [
+            ("1000.0000", "mark"), ("1002.5000", "mark"), ("1002.0000", "mark_orgasm"),
+            ("1004.0000", "mark"), ("1009.0000", "mark")]
+        assert sum(kind == "button" for _, kind in data) == 8
+
     def test_malformed_messages_are_ignored(self, monitor):
         for data in ({}, {"x": None}, {"x": "a"}, {"x": float("nan")}):
             monitor._on_ring_message(data)
-        monitor._on_button_message({"pressed": False})
-        assert not monitor.ring and monitor.mark_count == 0
+        for data in ({}, {"pressed": None}, {"pressed": 1}, {"pressed": False}):
+            monitor._on_button_message("u", data)
+        assert not monitor.ring and not monitor.marks
 
     @pytest.mark.asyncio
     async def test_live_sources_and_restart(self, monitor):
@@ -188,12 +218,13 @@ class TestMonitor:
             monitor._app_state.heart_rate_received.emit("AA", 80)
             monitor._app_state.heart_rate_received.emit("other", 99)
             assert monitor.ring_position() == pytest.approx(4.0)
-            assert monitor.mark_count == 1
+            assert not monitor.marks  # still held
             assert monitor.current_heart_rate() == 80
             assert len(monitor.connected_urls) == 2
             monitor.start_recording()
             cfg.button_urls = []
             await monitor.restart()
+            assert monitor.mark_counts == {MARK_CLOSE: 1, MARK_ORGASM: 0}  # connection ended
             await asyncio.sleep(0.2)
             assert monitor.connected_urls == {cfg.ring_url}
             assert monitor.recorder.is_recording  # settings change keeps it going

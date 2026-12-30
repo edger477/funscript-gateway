@@ -151,10 +151,10 @@ class ArousalGraph(QWidget):
             painter.drawText(box, flag, "now" if ago == 0 else f"-{ago} s")
 
     def _draw_events(self, painter, colors, top, bottom, t0, t1) -> None:
-        for t in self._monitor.marks:
+        for t, kind in self._monitor.marks:
             if t >= t0:
                 self._draw_event(painter, colors["text"], colors["text"], top, bottom,
-                                 self._x(top, t, t0, t1), "close", Qt.PenStyle.SolidLine)
+                                 self._x(top, t, t0, t1), kind, Qt.PenStyle.SolidLine)
         for t, size in self._monitor.slips:
             if t >= t0:
                 self._draw_event(painter, colors["slip"], colors["text"], top, top,

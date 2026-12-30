@@ -28,6 +28,11 @@ _RING_TIMEOUT_S = 1.0
 _HEART_RATE_TIMEOUT_S = 5.0
 _STIMULATION_TIMEOUT_S = 1.0
 _STIMULATION_CHECK_S = 0.25
+_LONG_PRESS_S = 1.0
+
+MARK_CLOSE = "close"        # short press
+MARK_ORGASM = "orgasm"      # long press: orgasm started
+_MARK_KINDS = {MARK_CLOSE: "mark", MARK_ORGASM: "mark_orgasm"}  # names in the recording
 
 # Values restim sends to the box, recorded as "stim_<name>".
 STIMULATION_FIELDS = (
@@ -52,14 +57,15 @@ class ArousalMonitor:
 
         self.ring: deque[tuple[float, float]] = deque()         # (time, mm)
         self.heart_rate: deque[tuple[float, int]] = deque()     # (time, bpm)
-        self.marks: deque[float] = deque()
+        self.marks: deque[tuple[float, str]] = deque()          # (time, MARK_*)
+        self._pressed_since: dict[str, float] = {}              # button address -> time
         self.slips: deque[tuple[float, float]] = deque()        # (time, mm)
         self.strength: deque[tuple[float, float]] = deque()     # (time, mA)
         self.stimulation: dict[str, float] = {}                 # latest values
         self._stimulation_t: float | None = None                # None: no signal
         self._recorded_stimulation: dict[str, str] = {}
         self.slip_count = 0
-        self.mark_count = 0
+        self.mark_counts = {MARK_CLOSE: 0, MARK_ORGASM: 0}
         self.relaxed_mm: float | None = None
         self.hard_mm: float | None = None
         self._stale_calibration: set[str] = set()
@@ -86,7 +92,8 @@ class ArousalMonitor:
                 self._listen(cfg.stimulation_url, self._on_stimulation_message)))
         self._tasks.append(asyncio.ensure_future(self._stimulation_watch()))
         for url in dict.fromkeys(cfg.button_urls):
-            self._tasks.append(asyncio.ensure_future(self._listen(url, self._on_button_message)))
+            self._tasks.append(asyncio.ensure_future(self._listen(
+                url, lambda data, url=url: self._on_button_message(url, data))))
         self._tasks.append(asyncio.ensure_future(self._player_loop()))
 
     async def stop(self) -> None:
@@ -126,6 +133,8 @@ class ArousalMonitor:
         return True
 
     def stop_recording(self) -> None:
+        for url in list(self._pressed_since):
+            self._finish_press(url)
         self.recorder.stop()
 
     # -- sources -----------------------------------------------------------
@@ -152,6 +161,7 @@ class ArousalMonitor:
                 logger.debug("Arousal monitor: %s: %s", url, exc)
             finally:
                 self.connected_urls.discard(url)
+                self._finish_press(url)
             await asyncio.sleep(delay)
 
     def _on_ring_message(self, data: dict) -> None:
@@ -230,16 +240,34 @@ class ArousalMonitor:
             return None
         return amplitude * volume * 1000.0
 
-    def _on_button_message(self, data: dict) -> None:
-        if data.get("pressed") is True:
-            self.add_mark(self.now())
+    def _on_button_message(self, url: str, data: dict) -> None:
+        pressed = data.get("pressed")
+        if not isinstance(pressed, bool):
+            return
+        t = self.now()
+        self.recorder.write(t, "button", int(pressed))
+        if pressed:
+            self._finish_press(url)  # its release got lost
+            self._pressed_since[url] = t
+        else:
+            self._finish_press(url, released_at=t)
 
-    def add_mark(self, t: float) -> None:
-        self.marks.append(t)
-        while self.marks and self.marks[0] < t - HISTORY_S:
-            self.marks.popleft()
-        self.mark_count += 1
-        self.recorder.write(t, "mark", 1)
+    def _finish_press(self, url: str, released_at: float | None = None) -> None:
+        """Turn a press into a mark, dated to the moment the button went down.
+
+        Without a release the length is unknown, and the press counts as short.
+        """
+        pressed_at = self._pressed_since.pop(url, None)
+        if pressed_at is None:
+            return
+        is_long = released_at is not None and released_at - pressed_at >= _LONG_PRESS_S
+        self.add_mark(pressed_at, MARK_ORGASM if is_long else MARK_CLOSE)
+
+    def add_mark(self, t: float, kind: str = MARK_CLOSE) -> None:
+        self.marks.append((t, kind))
+        self._trim(self.marks, t)
+        self.mark_counts[kind] += 1
+        self.recorder.write(t, _MARK_KINDS[kind], 1)
 
     def _on_heart_rate(self, address: str, bpm: int) -> None:
         cfg = self._app_state.config.arousal
