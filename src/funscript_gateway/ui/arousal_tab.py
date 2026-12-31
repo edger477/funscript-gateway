@@ -93,7 +93,7 @@ class ArousalTab(QWidget):
         )
         form.addRow("Box button:", self._button_edit)
         self._stimulation_edit = QLineEdit()
-        self._stimulation_edit.setToolTip("Final values restim sends to the box")
+        self._stimulation_edit.setToolTip("Final values restim sends to the box, and what the box measures")
         form.addRow("Stimulation:", self._stimulation_edit)
         self._heart_combo = QComboBox()
         self._scan_btn = QPushButton("Scan…")
@@ -213,7 +213,14 @@ class ArousalTab(QWidget):
         ):
             if name in values:
                 parts.append(f"{label}: {values[name]:.4g} {unit}")
-        return "   ".join(parts)
+        text = "   ".join(parts)
+        measured = [
+            f"{electrode.upper()} {monitor.measured[name] * 1000:.1f}"
+            for electrode in "abcd" if (name := f"rms_{electrode}") in monitor.measured
+        ]
+        if measured:
+            text += "\nMeasured average current (mA): " + "   ".join(measured)
+        return text
 
     # -- live values -------------------------------------------------------
 

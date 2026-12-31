@@ -142,6 +142,23 @@ class TestMonitor:
         assert [(r["kind"], float(r["value"])) for r in rows(monitor.recorder.path)] == [
             ("stim_active", 1), ("stim_amplitude_amps", 0.05), ("stim_device_volume", 1.0)]
 
+    def test_measured_values_are_recorded_while_a_signal_runs(self, monitor):
+        assert monitor.start_recording()
+        report = {"measured": {"rms_a": 0.0123456, "skin_r_a": 512.0, "rms_b": float("nan"), "other": 1}}
+        monitor._on_stimulation_message(report)  # no signal: ignored
+        assert monitor.measured == {} and not monitor.stimulation_active
+        monitor._on_stimulation_message({"amplitude_amps": 0.05})
+        monitor._on_stimulation_message(report)
+        monitor._on_stimulation_message(report)  # unchanged
+        assert monitor.stimulation == {"amplitude_amps": 0.05}
+        assert monitor.measured == {"rms_a": 0.0123456, "skin_r_a": 512.0}
+        monitor._end_stimulation()
+        assert monitor.measured == {}
+        monitor.stop_recording()
+        data = [(r["kind"], float(r["value"])) for r in rows(monitor.recorder.path)]
+        assert [r for r in data if r[0].startswith("meas_")] == [
+            ("meas_rms_a", 0.012346), ("meas_skin_r_a", 512.0)]
+
     def test_malformed_stimulation_is_ignored(self, monitor):
         for data in ({}, {"amplitude_amps": None}, {"amplitude_amps": "1"}, {"amplitude_amps": float("nan")}):
             monitor._on_stimulation_message(data)

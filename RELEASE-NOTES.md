@@ -2,6 +2,20 @@
 
 ---
 
+## v0.6.0
+
+### Features
+
+#### Arousal tab: measured current
+Recordings now also contain what the FOC-Stim box measures: current per
+electrode (average and peak), power, and estimated skin resistance. Until now
+they only had the strength Restim asked for. The tab shows the average current.
+
+This needs [Restim v1.67+arousal.2](https://github.com/edger477/restim/releases)
+or newer. With v1.67+arousal everything else works as before.
+
+---
+
 ## v0.5.0
 
 ### Features

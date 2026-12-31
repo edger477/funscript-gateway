@@ -405,10 +405,10 @@ Shows and records signals that say something about arousal. **It only listens: i
 **You need:**
 
 - A FOC-Stim box with an AS5311 ring sensor
-- Restim v1.67+arousal or newer from [edger477/restim](https://github.com/edger477/restim/releases). Other versions deliver the ring only, not the box button or the stimulation values.
+- Restim v1.67+arousal.2 or newer from [edger477/restim](https://github.com/edger477/restim/releases). v1.67+arousal lacks the measured values; other versions deliver the ring only.
 - Optional: a Bluetooth heart-rate strap
 
-**What it records:** ring position (every sample), heart rate, the values Restim sends to the box (strength, frequencies, pulse settings, position), button marks, the player's position and the name of the media file.
+**What it records:** ring position (every sample), heart rate, the values Restim sends to the box (strength, frequencies, pulse settings, position), what the box measures (current per electrode, power, skin resistance), button marks, the player's position and the name of the media file.
 
 ### Recording a session
 
@@ -450,9 +450,19 @@ Recordings stay on your computer; the gateway does not upload anything. Before y
 | `mark`, `mark_orgasm` | Short press, long press |
 | `stim_active` | `1` signal running, `0` stopped |
 | `stim_…` | Values sent to the box. Written when they change; each holds until its next row or until `stim_active` is `0` |
+| `meas_…` | Values reported by the box every 50 pulses, see below. Written and valid like `stim_…` |
 | `player_file`, `player_state`, `player_time_ms` | Media file name, connection state, position |
 
-Strength at the box is `stim_amplitude_amps` × `stim_device_volume`.
+Requested strength is `stim_amplitude_amps` × `stim_device_volume`. What the box reports, with `a`–`d` for the electrodes (`d` is 0 with three electrodes):
+
+| Kind | Value |
+|------|-------|
+| `meas_rms_a` … | Measured current in A, averaged (RMS) since the previous report, pauses between pulses included |
+| `meas_peak_a` … | Highest measured current in A since the previous report |
+| `meas_power_total`, `meas_power_skin` | Estimated power in W: total, and the part reaching the skin |
+| `meas_skin_r_a` …, `meas_skin_x_a` … | Estimated skin resistance and reactance in Ω at the carrier frequency |
+| `meas_pulse_frequency_hz` | Actual pulse frequency |
+| `meas_voltage_utilization`, `meas_transformer_utilization` | How close the box is to its limits, 0–1 |
 
 ---
 

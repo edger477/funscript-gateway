@@ -42,6 +42,25 @@ STIMULATION_FIELDS = (
     "alpha", "beta", "e1", "e2", "e3", "e4",
 )
 
+# Values the box measures and reports back, recorded as "meas_<name>".
+MEASURED_FIELDS = (
+    "rms_a", "rms_b", "rms_c", "rms_d",             # amps, average over 50 pulses
+    "peak_a", "peak_b", "peak_c", "peak_d",         # amps
+    "power_total", "power_skin",                    # watts
+    "skin_r_a", "skin_r_b", "skin_r_c", "skin_r_d",  # ohms
+    "skin_x_a", "skin_x_b", "skin_x_c", "skin_x_d",
+    "pulse_frequency_hz", "voltage_utilization", "transformer_utilization",
+)
+
+
+def _numbers(data: dict, names: tuple[str, ...]) -> dict[str, float]:
+    """The finite numbers among the named values."""
+    return {
+        name: float(value) for name in names
+        if isinstance(value := data.get(name), (int, float))
+        and not isinstance(value, bool) and math.isfinite(value)
+    }
+
 
 def media_name(path: str | None) -> str:
     """File name only: folders often contain the user's name, and recordings get shared."""
@@ -73,6 +92,7 @@ class ArousalMonitor:
         self.strength: deque[tuple[float, float]] = deque()     # (time, mA)
         self.stimulation: dict[str, float] = {}                 # latest values
         self._stimulation_t: float | None = None                # None: no signal
+        self.measured: dict[str, float] = {}                    # latest values
         self._recorded_stimulation: dict[str, str] = {}
         self.slip_count = 0
         self.mark_counts = {MARK_CLOSE: 0, MARK_ORGASM: 0}
@@ -135,7 +155,7 @@ class ArousalMonitor:
         self._recorded_stimulation.clear()
         self.recorder.write(t, "stim_active", int(self.stimulation_active))
         if self.stimulation_active:
-            self._record_stimulation(t)
+            self._record_changes(t, "stim_", self.stimulation)
         if self.relaxed_mm is not None:
             self.recorder.write(t, "relaxed_mm", f"{self.relaxed_mm:.4f}")
         if self.hard_mm is not None:
@@ -196,11 +216,10 @@ class ArousalMonitor:
             logger.info("Ring position jumped by %+.0f mm", slip)
 
     def _on_stimulation_message(self, data: dict) -> None:
-        values = {}
-        for name in STIMULATION_FIELDS:
-            value = data.get(name)
-            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
-                values[name] = float(value)
+        if isinstance(data.get("measured"), dict):
+            self._on_measured(data["measured"])
+            return
+        values = _numbers(data, STIMULATION_FIELDS)
         if "amplitude_amps" not in values:
             return
         t = self.now()
@@ -208,19 +227,26 @@ class ArousalMonitor:
             self.recorder.write(t, "stim_active", 1)
         self._stimulation_t = t
         self.stimulation = values
-        self._record_stimulation(t)
+        self._record_changes(t, "stim_", values)
         strength = self.strength_ma()
         if strength is not None:
             self.strength.append((t, strength))
             self._trim(self.strength, t)
 
-    def _record_stimulation(self, t: float) -> None:
+    def _on_measured(self, data: dict) -> None:
+        if not self.stimulation_active:
+            return  # a late report about a signal that has ended
+        values = _numbers(data, MEASURED_FIELDS)
+        self.measured.update(values)
+        self._record_changes(self.now(), "meas_", values)
+
+    def _record_changes(self, t: float, prefix: str, values: dict[str, float]) -> None:
         """Write only values that changed; each holds until its next row."""
-        for name, value in self.stimulation.items():
-            text = f"{value:.5g}"
-            if self._recorded_stimulation.get(name) != text:
-                self._recorded_stimulation[name] = text
-                self.recorder.write(t, f"stim_{name}", text)
+        for name, value in values.items():
+            kind, text = prefix + name, f"{value:.5g}"
+            if self._recorded_stimulation.get(kind) != text:
+                self._recorded_stimulation[kind] = text
+                self.recorder.write(t, kind, text)
 
     async def _stimulation_watch(self) -> None:
         """Notice that the signal ended: restim then simply stops reporting."""
@@ -236,6 +262,7 @@ class ArousalMonitor:
         self.recorder.write(self._stimulation_t, "stim_active", 0)
         self._stimulation_t = None
         self.stimulation = {}
+        self.measured = {}
         self._recorded_stimulation.clear()
 
     @property
